@@ -606,7 +606,17 @@ impl KeriMobileSdk {
             .map_err(|e| KeriError::Storage(e.to_string()))?;
         keri_sdk::advanced::operations::finalize_delegation_with_seal(&id, &delegator_seal_cesr)
             .await
-            .map_err(|e| KeriError::Controller(e.to_string()))
+            .map_err(|e| KeriError::Controller(e.to_string()))?;
+        // The `dip` has now cleared escrow, so the delegated AID is fully
+        // operational — promote the alias to operate under it. `mint_delegation`
+        // persists a throwaway precursor inception as the alias's `id`; until
+        // this swap, `load_identifier`/signing run under the precursor, so the
+        // device's leaf attestations (and everything else it signs) are bound to
+        // an AID no peer can tie to the device, and verification against the
+        // delegated AID fails. Reuse the live `store`/`id` handles to avoid
+        // reopening `<alias>/db` (redb in-process lock). Best-effort/idempotent.
+        self.promote_delegated_alias(&store, &id, &alias)?;
+        Ok(())
     }
 
     /// Publish a freshly-finalised delegated AID's `dip` to its
@@ -650,7 +660,11 @@ impl KeriMobileSdk {
             &delegator,
         )
         .await
-        .map_err(|e| KeriError::Controller(e.to_string()))
+        .map_err(|e| KeriError::Controller(e.to_string()))?;
+        // If the witness pull cleared the `dip` from escrow, promote the alias
+        // to operate under its delegated AID (same swap as finalize_delegation).
+        self.promote_delegated_alias(&store, &id, &alias)?;
+        Ok(())
     }
 
     /// LocationScheme JSON strings for the witnesses `alias` was
@@ -1231,6 +1245,40 @@ impl KeriMobileSdk {
             .get()
             .cloned()
             .ok_or(KeriError::KeyProviderUnregistered)
+    }
+
+    /// Promote a delegated alias so it operates **under its delegated AID**
+    /// once the `dip` is out of escrow. [`Self::mint_delegation`] persists a
+    /// throwaway precursor inception as the alias's signing `id` and the
+    /// delegated prefix only as side metadata (`save_delegated_prefix`); until
+    /// this swap, `load_identifier`/signing run under the precursor, so the
+    /// device's leaf attestations are bound to an AID no peer can tie to it and
+    /// verification against the delegated AID fails. Swaps `id` to the delegated
+    /// prefix so the device signs as its real (delegated) AID.
+    ///
+    /// Reuses caller-provided live `store`/`id` handles so it never reopens
+    /// `<alias>/db` (redb in-process lock). Idempotent and best-effort: a no-op
+    /// if the alias is not delegated, is already promoted, or the `dip` has not
+    /// yet cleared escrow.
+    fn promote_delegated_alias(
+        &self,
+        store: &keri_sdk::advanced::KeriStore,
+        id: &keri_sdk::advanced::Identifier,
+        alias: &str,
+    ) -> Result<(), KeriError> {
+        let Ok(delegated_prefix) = store.load_delegated_prefix(alias) else {
+            return Ok(()); // not a delegated alias
+        };
+        if *id.id() == delegated_prefix {
+            return Ok(()); // already promoted
+        }
+        if id.find_state(&delegated_prefix).is_err() {
+            return Ok(()); // dip not yet accepted — keep the precursor for now
+        }
+        store
+            .save_id(alias, &delegated_prefix)
+            .map_err(|e| KeriError::Storage(e.to_string()))?;
+        Ok(())
     }
 
     fn open_store(&self) -> Result<Arc<keri_sdk::advanced::KeriStore>, KeriError> {
