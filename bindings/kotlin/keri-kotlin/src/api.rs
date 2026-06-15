@@ -515,6 +515,36 @@ impl KeriMobileSdk {
         Ok(())
     }
 
+    /// Ingest a peer's KEL CESR stream into `alias`'s local store and
+    /// **process** it into verifiable key state — so a later
+    /// `verify_from_cesr` for that peer resolves its key state locally without
+    /// a watcher/witness round-trip.
+    ///
+    /// Goes through the redb `KnownEvents::process_stream`, exactly as the
+    /// desktop does (`cyfron_core::keri::KeriController::import_kel_tofu`): both
+    /// clients ingest a self-certifying bundle's KEL the same way. This is
+    /// distinct from [`Self::import_delegator_kel`], which only `save`s the
+    /// notices (persist, no processing) for the delegation-seal flow and so
+    /// does not establish the verifiable state signature checks need.
+    /// Trust-on-first-use; idempotent on already-known events.
+    pub async fn import_kel(&self, alias: String, kel_cesr: Vec<u8>) -> Result<(), KeriError> {
+        let store = self.open_store()?;
+        let id = store
+            .load(&alias)
+            .map_err(|e| KeriError::Storage(e.to_string()))?;
+        let known = id
+            .inner()
+            .ok_or_else(|| {
+                KeriError::Internal("import_kel requires the redb storage backend".into())
+            })?
+            .known_events
+            .clone();
+        known
+            .process_stream(&kel_cesr)
+            .map_err(|e| KeriError::Controller(format!("import_kel: process_stream failed: {e}")))?;
+        Ok(())
+    }
+
     /// Build a delegated-AID inception event ('dip') under `alias`
     /// delegated by `config.delegator_aid`, and persist the alias →
     /// delegated_prefix and alias → delegator mappings. Returns the delegated

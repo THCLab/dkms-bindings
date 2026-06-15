@@ -183,6 +183,18 @@ class KeriSdk private constructor(
         withContext(Dispatchers.IO) { inner.importDelegatorKel(alias, kelCesr) }
 
     /**
+     * Ingest a peer's KEL (CESR bytes) into [alias]'s local store and
+     * **process** it into verifiable key state, so a later [verifyCesrForAid]
+     * for that peer resolves locally without a watcher/witness round-trip.
+     * Goes through the same `process_stream` the desktop uses; unlike
+     * [importDelegatorKel] (which only persists notices), this establishes the
+     * state signature verification needs. Used to ingest the self-certifying
+     * KEL carried inside a peer's published MLS key bundle.
+     */
+    suspend fun importKel(alias: String, kelCesr: ByteArray) =
+        withContext(Dispatchers.IO) { inner.importKel(alias, kelCesr) }
+
+    /**
      * Step 2 — mint a delegated AID under [alias] delegated by
      * [delegatorAid]. Returns the delegated prefix and the CESR `dip`
      * event for out-of-band transport to the delegator.
