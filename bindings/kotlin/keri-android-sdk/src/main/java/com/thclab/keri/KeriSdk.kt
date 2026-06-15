@@ -55,6 +55,17 @@ class KeriSdk private constructor(
     fun verify(alias: String, cesr: ByteArray): FfiVerifiedPayload =
         inner.verify(alias, cesr)
 
+    /**
+     * Verify a **raw** detached-CESR stream (`<payload><signatures>`, payload
+     * signed verbatim — what [signToCesr] produces and cyfron-core/mesagkesto
+     * use), against the KELs reachable through [alias]. Unlike [verify], it does
+     * not require a `{"p":…}` envelope, so it can check a peer's raw-signed
+     * payloads (e.g. MLS leaf attestations, channel messages). Throws if the
+     * embedded signer's signature does not verify.
+     */
+    fun verifyFromCesr(alias: String, cesr: ByteArray) =
+        inner.verifyFromCesr(alias, cesr)
+
     suspend fun rotateKeys(
         alias: String,
         witnessToAdd: List<String> = emptyList(),

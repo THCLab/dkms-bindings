@@ -246,6 +246,21 @@ impl KeriMobileSdk {
         })
     }
 
+    /// Verify a **raw** detached-CESR stream (`<payload><CESR signatures>`,
+    /// the payload signed verbatim — no `{"p":…}` envelope) against the local
+    /// KELs reachable through `alias`'s store. This is the format
+    /// `sign_to_cesr` produces and the one cyfron-core / mesagkesto use
+    /// (`KeriController::verify_cesr_for_aid` → `verify_from_cesr`); the
+    /// `{"p":…}`-wrapping [`Self::verify`] cannot read it (it fails with
+    /// "missing 'p' field in payload"). Returns `Ok(())` iff the embedded
+    /// signer's signature verifies against its known KEL.
+    pub fn verify_from_cesr(&self, alias: String, cesr: Vec<u8>) -> Result<(), KeriError> {
+        let store = self.open_store()?;
+        let id = store.load(&alias).map_err(|e| KeriError::Storage(e.to_string()))?;
+        id.verify_from_cesr(&cesr)
+            .map_err(|e| KeriError::Controller(e.to_string()))
+    }
+
     pub async fn rotate_keys(
         &self,
         alias: String,
