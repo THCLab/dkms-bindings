@@ -37,6 +37,23 @@ make install    # install on a connected device / emulator
 Or simply `./gradlew :example-app:installDebug` — the `cargoBuild` Gradle task
 shells out to `make rust bindgen` automatically before the Android build.
 
+## Biometric prompts and the foreground requirement
+
+Signing with either backend can raise a `BiometricPrompt` (P-256 keys are
+time-bound to biometric auth; Ed25519 seeds are unlocked through one). A
+prompt can only be hosted by a `FragmentActivity` that is RESUMED and has
+not yet saved its instance state — androidx.biometric otherwise drops the
+`authenticate()` call without invoking any callback, which would leave the
+suspended `KeyProvider.sign` (and the Rust `block_on` awaiting it) hanging
+forever. `BiometricGate` therefore pre-checks the activity before every
+prompt and fails the operation with a `KeyProviderException` instead.
+
+Practical consequence for hosts: a sign requested while your app is in the
+background fails fast with "activity not resumed / state saved; cannot show
+biometric prompt". Treat it as an auth-required error and retry the next
+time the user is in the foreground; do not hold app-wide locks across a
+sign call expecting it to block until the user authenticates.
+
 ## Default endpoints
 
 The example app uses the project's cloud witnesses + watcher out of the box:
