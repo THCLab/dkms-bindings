@@ -41,6 +41,8 @@ dependencies {
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
     // UniFFI Kotlin runtime
     implementation("net.java.dev.jna:jna:5.14.0@aar")
+
+    testImplementation("junit:junit:4.13.2")
 }
 
 // Build the Rust .so files and run uniffi-bindgen before the Android build.

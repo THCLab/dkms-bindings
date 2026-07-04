@@ -113,6 +113,10 @@ class NativeP256Backend : KeystoreBackend {
         onSuccess: (ByteArray) -> Unit,
         onError: (String) -> Unit,
     ) {
+        // androidx.biometric drops authenticate() without any callback when
+        // the activity can no longer host the prompt; fail fast instead so
+        // the caller's continuation always resumes.
+        BiometricGate.blockReason(activity)?.let { return onError(it) }
         val executor = ContextCompat.getMainExecutor(activity)
         val info = BiometricPrompt.PromptInfo.Builder()
             .setTitle("Sign with KERI key (P-256)")
