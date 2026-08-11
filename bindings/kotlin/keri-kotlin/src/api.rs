@@ -1308,8 +1308,23 @@ impl KeriMobileSdk {
             return Ok(());
         }
         if let Err(e) = id.find_state(&delegated_prefix) {
+            // Which half is missing? The dip stays escrowed until the
+            // delegator's anchoring event is both present *and*
+            // accepted here, so report what this store knows about the
+            // delegator — "we never took their KEL" and "we have their
+            // KEL and the escrow still will not release" are different
+            // bugs with the same symptom.
+            let delegator_state = match store.load_delegator(alias) {
+                Ok(delegator) => match id.find_state(&delegator) {
+                    Ok(st) => format!("delegator {delegator} accepted locally at sn {}", st.sn),
+                    Err(de) => format!("delegator {delegator} NOT accepted locally ({de})"),
+                },
+                Err(de) => format!("no delegator recorded for this alias ({de})"),
+            };
             log::warn!(
-                "promote_delegated_alias: alias '{alias}' stays on precursor {} — its delegated                  inception {delegated_prefix} is not accepted locally yet ({e}). The delegator's                  anchoring event is missing or unverifiable in this store, so the device will                  sign as an AID its group does not list.",
+                "promote_delegated_alias: alias '{alias}' stays on precursor {} - its delegated \
+                 inception {delegated_prefix} is not accepted locally yet ({e}); {delegator_state}. \
+                 The device will sign as an AID its group does not list.",
                 id.id()
             );
             return Ok(());
