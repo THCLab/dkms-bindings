@@ -365,6 +365,20 @@ class KeriSdk private constructor(
     suspend fun signToCesr(alias: String, json: String): String =
         withContext(Dispatchers.IO) { inner.signToCesr(alias, json) }
 
+    /**
+     * Sign attributed to [groupAid] — a multi-sig identifier whose
+     * current key set includes this alias's key — rather than to the
+     * alias's own identifier.
+     *
+     * [signToCesr] speaks for the alias itself. A device that
+     * participates in a shared identity through its own key has to
+     * speak for that identity: anyone verifying resolves the
+     * identity's key state and rejects a signature attributed to
+     * somebody else, even when the key is one the identity authorises.
+     */
+    suspend fun signToCesrAsGroup(alias: String, groupAid: String, json: String): String =
+        withContext(Dispatchers.IO) { inner.signToCesrAsGroup(alias, groupAid, json) }
+
     fun wipe() = inner.wipe()
 
     /**
