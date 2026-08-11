@@ -997,6 +997,37 @@ impl KeriMobileSdk {
             .map_err(|e| KeriError::Controller(e.to_string()))
     }
 
+    /// Sign `json` on behalf of `group_aid`, a multi-sig identifier
+    /// whose current key set includes this alias's key.
+    ///
+    /// [`Self::sign_to_cesr`] attributes the signature to the alias's
+    /// own identifier, which is what a device does when it speaks for
+    /// itself. Speaking for the identity it is a member of needs the
+    /// signature attributed to that identity instead — a broker
+    /// verifying a challenge resolves the identity's key state and
+    /// rejects anything signed as somebody else, even by a key the
+    /// identity authorises.
+    ///
+    /// Fails if this alias's key is not among the group's current
+    /// keys, or if the group's key state is not known locally.
+    pub async fn sign_to_cesr_as_group(
+        &self,
+        alias: String,
+        group_aid: String,
+        json: String,
+    ) -> Result<String, KeriError> {
+        let group: keri_controller::IdentifierPrefix = group_aid
+            .parse()
+            .map_err(|e| KeriError::Internal(format!("invalid group AID: {e}")))?;
+        let store = self.open_store()?;
+        let id = store
+            .load(&alias)
+            .map_err(|e| KeriError::Storage(e.to_string()))?;
+        let signer = self.get_signer(&alias).await?;
+        keri_sdk::advanced::signing::sign_as_group_to_cesr(&id, &signer, &group, &json)
+            .map_err(|e| KeriError::Controller(e.to_string()))
+    }
+
     /// Export the locally-stored KEL for `aid` as CESR bytes, looked up
     /// through `via_alias`'s redb. Returns the same byte stream that
     /// `KnownEvents::find_kel` produces — the wire form callers like
