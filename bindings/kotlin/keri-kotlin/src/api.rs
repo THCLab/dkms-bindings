@@ -1260,6 +1260,13 @@ impl KeriMobileSdk {
     /// `<alias>/db` (redb in-process lock). Idempotent and best-effort: a no-op
     /// if the alias is not delegated, is already promoted, or the `dip` has not
     /// yet cleared escrow.
+    /// Every exit here is `Ok(())`, including the ones that decline to
+    /// promote: the caller cannot distinguish "promoted" from "left on
+    /// the precursor", and callers above it report success either way.
+    /// A device that silently stays on its precursor AID is one the
+    /// group does not list, so its shared-identity mailbox refuses it
+    /// and it syncs nothing — with every log line up the stack saying
+    /// the delegation was finalised. Say which branch was taken.
     fn promote_delegated_alias(
         &self,
         store: &keri_sdk::advanced::KeriStore,
@@ -1267,17 +1274,26 @@ impl KeriMobileSdk {
         alias: &str,
     ) -> Result<(), KeriError> {
         let Ok(delegated_prefix) = store.load_delegated_prefix(alias) else {
-            return Ok(()); // not a delegated alias
+            log::warn!(
+                "promote_delegated_alias: alias '{alias}' has no delegated prefix recorded —                  not a delegated alias, leaving it as is"
+            );
+            return Ok(());
         };
         if *id.id() == delegated_prefix {
-            return Ok(()); // already promoted
+            log::debug!("promote_delegated_alias: alias '{alias}' already runs as {delegated_prefix}");
+            return Ok(());
         }
-        if id.find_state(&delegated_prefix).is_err() {
-            return Ok(()); // dip not yet accepted — keep the precursor for now
+        if let Err(e) = id.find_state(&delegated_prefix) {
+            log::warn!(
+                "promote_delegated_alias: alias '{alias}' stays on precursor {} — its delegated                  inception {delegated_prefix} is not accepted locally yet ({e}). The delegator's                  anchoring event is missing or unverifiable in this store, so the device will                  sign as an AID its group does not list.",
+                id.id()
+            );
+            return Ok(());
         }
         store
             .save_id(alias, &delegated_prefix)
             .map_err(|e| KeriError::Storage(e.to_string()))?;
+        log::info!("promote_delegated_alias: alias '{alias}' promoted to {delegated_prefix}");
         Ok(())
     }
 
