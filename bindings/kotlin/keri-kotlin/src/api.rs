@@ -673,7 +673,17 @@ impl KeriMobileSdk {
             .load(&alias)
             .map_err(|e| KeriError::Storage(e.to_string()))?;
         let signer = self.get_signer(&alias).await?;
-        let delegated_prefix = id.id().clone();
+        // The mailbox holding this device's witness receipt belongs to
+        // its *delegated* identifier, not to the alias's current one.
+        // Until the promotion below runs, `id.id()` is still the
+        // throwaway precursor `mint_delegation` created — asking about
+        // that fetches the precursor's own receipts and never the one
+        // the delegated inception is waiting for, so the inception
+        // stays escrowed and the promotion can never happen. Prefer the
+        // delegated prefix recorded at mint time.
+        let delegated_prefix = store
+            .load_delegated_prefix(&alias)
+            .unwrap_or_else(|_| id.id().clone());
         id.notify_witnesses()
             .await
             .map_err(|e| KeriError::Controller(e.to_string()))?;
