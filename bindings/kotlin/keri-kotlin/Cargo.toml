@@ -31,6 +31,13 @@ url = "2"
 said = "0.5.3-beta"
 cesrox = "2.0.0-beta"
 
+# Route this crate's `log` records to logcat. The Rust `log` facade
+# resolves its logger per shared object, so the subscriber the app
+# installs in its own .so does not carry into this one — without a
+# backend here, every log call in these bindings is silently dropped.
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.14"
+
 [patch.crates-io]
 cesrox = { path = "../../../../cesrox/cesr" }
 said = { path = "../../../../cesrox/said" }

@@ -71,10 +71,34 @@ pub struct KeriMobileSdk {
     store: Mutex<Option<Arc<keri_sdk::advanced::KeriStore>>>,
 }
 
+/// Point this crate's `log` records at logcat.
+///
+/// The `log` facade resolves its logger per shared object, so the
+/// subscriber the host app installs in its own `.so` does not reach
+/// these bindings — without this every log call here is dropped, and
+/// a silent library is how a delegated alias could decline to promote
+/// itself without anything saying so. Idempotent: `log` ignores a
+/// second `init`, so repeated SDK construction is harmless.
+fn init_logging() {
+    #[cfg(target_os = "android")]
+    {
+        use std::sync::Once;
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            android_logger::init_once(
+                android_logger::Config::default()
+                    .with_max_level(log::LevelFilter::Debug)
+                    .with_tag("keri-sdk"),
+            );
+        });
+    }
+}
+
 #[uniffi::export(async_runtime = "tokio")]
 impl KeriMobileSdk {
     #[uniffi::constructor]
     pub fn new(db_path: String) -> Result<Arc<Self>, KeriError> {
+        init_logging();
         Ok(Arc::new(Self {
             db_path: PathBuf::from(&db_path),
             key_factory: OnceLock::new(),
