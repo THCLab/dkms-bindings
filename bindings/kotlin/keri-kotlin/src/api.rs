@@ -886,7 +886,19 @@ impl KeriMobileSdk {
             let sig_bytes = signer
                 .sign_data(&encoded)
                 .map_err(|e| KeriError::Controller(format!("sign_data: {e}")))?;
-            queries.push((qry, SelfSigningPrefix::Ed25519Sha512(sig_bytes)));
+            // Label the signature with the signer's OWN algorithm. Hard-coding
+            // Ed25519 here made every watcher query from a P-256 identifier
+            // (which is what an Android hardware-backed alias is — see
+            // `SignatureAlgo::EcdsaSecp256r1`) unverifiable: the watcher reads
+            // ECDSA256r1 from our KEL, reads Ed25519Sha512 off the signature,
+            // and keriox's `verify()` rejects the pair as
+            // `WrongSignatureTypeError` without ever checking the bytes. Every
+            // peer lookup failed identically, so such a device could never
+            // hydrate a single peer KEL.
+            queries.push((
+                qry,
+                SelfSigningPrefix::new(signer.signing_code(), sig_bytes),
+            ));
         }
 
         let total = queries.len();
