@@ -27,7 +27,7 @@ bindgen:
 	cd $(CRATE_DIR) && cargo run --release --bin uniffi-bindgen -- \
 		generate --library target/release/libuniffi_keri.so \
 		--language kotlin --out-dir ../$(KOTLIN_OUT) \
-		--config uniffi.toml
+		--no-format
 
 sdk: rust bindgen
 	./gradlew :keri-android-sdk:assembleRelease

@@ -54,7 +54,7 @@ pub struct PublicKey {
 /// futures synchronously inside `keri-keyprovider`'s `Fn` closures using
 /// `block_in_place + Handle::current().block_on`, so this trait requires the
 /// multi-threaded Tokio runtime.
-#[uniffi::export(with_foreign)]
+#[uniffi::export(foreign)]
 #[async_trait::async_trait]
 pub trait KeyProvider: Send + Sync {
     async fn create_key(

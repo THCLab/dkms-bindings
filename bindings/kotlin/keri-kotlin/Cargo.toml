@@ -13,7 +13,7 @@ name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
 
 [dependencies]
-uniffi = { version = "0.31.1", features = ["tokio", "cli"] }
+uniffi = { version = "0.32.0", features = ["tokio", "cli"] }
 async-trait = "0.1"
 keri-sdk = { path = "../../../../keriox/keriox_sdk", features = ["keyprovider"] }
 keri-keyprovider = { path = "../../../../keriox/keri_keyprovider", features = ["host", "software"] }
