@@ -438,6 +438,149 @@ impl KeriMobileSdk {
             .map_err(|e| KeriError::Controller(e.to_string()))
     }
 
+    /// The current signing keys of `group_aid` (CESR) as `alias`'s store
+    /// knows them — the set a partial-reveal rotation diffs against.
+    pub fn group_current_keys(
+        &self,
+        alias: String,
+        group_aid: String,
+    ) -> Result<Vec<String>, KeriError> {
+        let store = self.open_store()?;
+        let id = store
+            .load(&alias)
+            .map_err(|e| KeriError::Storage(e.to_string()))?;
+        let group: keri_controller::IdentifierPrefix = group_aid
+            .parse()
+            .map_err(|e| KeriError::Internal(format!("invalid group AID: {e}")))?;
+        let state = id
+            .find_state(&group)
+            .map_err(|e| KeriError::Controller(e.to_string()))?;
+        Ok(state
+            .current
+            .public_keys
+            .iter()
+            .map(|k| k.to_str())
+            .collect())
+    }
+
+    /// Partial-reveal rotation of a group this alias is a current member of.
+    ///
+    /// `revealed_keys_cesr` become the group's current keys — each must
+    /// have been pre-committed in the prior next-key set — and
+    /// `next_keys_cesr` its next-key set, at next threshold 1, signed by
+    /// this alias's key alone (peer-equal 1-of-N groups). This is how a
+    /// device drops a sibling's slot key: the group's members are bare
+    /// slot keys with no KEL of their own, so [`Self::rotate_group`],
+    /// which resolves each participant by its KEL, cannot remove one — it
+    /// keeps the pre-committed set intact and returns Ok.
+    ///
+    /// Publishes the event to the group's witnesses and collects their
+    /// receipts. Returns the group's new sequence number; an error when
+    /// the event did not land (the caller leaves the removal pending).
+    pub async fn rotate_reveal_group_members(
+        &self,
+        alias: String,
+        group_aid: String,
+        revealed_keys_cesr: Vec<String>,
+        next_keys_cesr: Vec<String>,
+    ) -> Result<u64, KeriError> {
+        use keri_core::event::sections::threshold::SignatureThreshold;
+        use keri_core::prefix::{BasicPrefix, SelfSigningPrefix};
+
+        let store = self.open_store()?;
+        let mut id = store
+            .load(&alias)
+            .map_err(|e| KeriError::Storage(e.to_string()))?;
+        let signer = self.get_signer(&alias).await?;
+        let group: keri_controller::IdentifierPrefix = group_aid
+            .parse()
+            .map_err(|e| KeriError::Internal(format!("invalid group AID: {e}")))?;
+        let state = id
+            .find_state(&group)
+            .map_err(|e| KeriError::Controller(e.to_string()))?;
+        let parse_keys = |keys: &[String], what: &str| -> Result<Vec<BasicPrefix>, KeriError> {
+            keys.iter()
+                .map(|k| {
+                    k.parse::<BasicPrefix>()
+                        .map_err(|e| KeriError::Internal(format!("invalid {what} key {k}: {e}")))
+                })
+                .collect()
+        };
+        let current = parse_keys(&revealed_keys_cesr, "revealed")?;
+        if current.is_empty() {
+            return Err(KeriError::Internal(
+                "a rotation must reveal at least one key".into(),
+            ));
+        }
+        let next = parse_keys(&next_keys_cesr, "next")?;
+        let witness_threshold = match state.witness_config.tally {
+            SignatureThreshold::Simple(n) => n,
+            _ => state.witness_config.witnesses.len() as u64,
+        };
+        let sn_before = state.sn;
+        let rot = keri_core::actor::event_generator::rotate(
+            state,
+            current,
+            next,
+            1,
+            vec![],
+            vec![],
+            witness_threshold,
+        )
+        .map_err(|e| KeriError::Controller(format!("build group rotation: {e}")))?
+        .into_bytes();
+        let sig = SelfSigningPrefix::new(
+            signer.signing_code(),
+            signer
+                .sign(&rot)
+                .map_err(|e| KeriError::Controller(format!("sign group rotation: {e}")))?,
+        );
+        id.finalize_group_event(&rot, sig, vec![])
+            .await
+            .map_err(|e| KeriError::Controller(format!("finalize group rotation: {e}")))?;
+        id.notify_witnesses()
+            .await
+            .map_err(|e| KeriError::Controller(format!("notify witnesses: {e}")))?;
+        // Collect the group's receipts so the accepted key state advances.
+        let witnesses = id
+            .find_state(&group)
+            .map(|s| s.witness_config.witnesses)
+            .unwrap_or_default();
+        for witness in &witnesses {
+            let queries = id
+                .query_mailbox(&group, &[witness.clone()])
+                .map_err(|e| KeriError::Controller(format!("query mailbox: {e}")))?;
+            for qry in queries {
+                let encoded = qry
+                    .encode()
+                    .map_err(|e| KeriError::Controller(format!("encode query: {e}")))?;
+                let qsig = SelfSigningPrefix::new(
+                    signer.signing_code(),
+                    signer
+                        .sign(&encoded)
+                        .map_err(|e| KeriError::Controller(format!("sign query: {e}")))?,
+                );
+                if let Err(e) = id.finalize_query_mailbox(vec![(qry, qsig)]).await {
+                    log::warn!(
+                        "group rotation: mailbox query to {} failed: {e}",
+                        witness.to_str()
+                    );
+                }
+            }
+        }
+        let sn_after = id
+            .find_state(&group)
+            .map_err(|e| KeriError::Controller(e.to_string()))?
+            .sn;
+        if sn_after <= sn_before {
+            return Err(KeriError::Controller(format!(
+                "the group rotation was published but its witnesses have not receipted it \
+                 (sn still {sn_before}); retry once they are reachable"
+            )));
+        }
+        Ok(sn_after)
+    }
+
     pub async fn incept_registry(&self, alias: String) -> Result<String, KeriError> {
         let store = self.open_store()?;
         let mut id = store.load(&alias).map_err(|e| KeriError::Storage(e.to_string()))?;

@@ -112,6 +112,30 @@ class KeriSdk private constructor(
         )
     }
 
+    /**
+     * The current signing keys of [groupAid] (CESR) as [alias]'s store
+     * knows them — the set a partial-reveal rotation diffs against.
+     */
+    fun groupCurrentKeys(alias: String, groupAid: String): List<String> =
+        inner.groupCurrentKeys(alias, groupAid)
+
+    /**
+     * Partial-reveal rotation of a group this alias is a current member of:
+     * [revealedKeysCesr] become the current keys (each pre-committed),
+     * [nextKeysCesr] the next-key set, at next threshold 1, signed by this
+     * alias alone. How a device drops a sibling's slot key — [rotateGroup]
+     * resolves participants by their KELs, and a group of bare slot keys has
+     * none, so it keeps the key set intact. Returns the new sequence number.
+     */
+    suspend fun rotateRevealGroupMembers(
+        alias: String,
+        groupAid: String,
+        revealedKeysCesr: List<String>,
+        nextKeysCesr: List<String>,
+    ): ULong = withContext(Dispatchers.IO) {
+        inner.rotateRevealGroupMembers(alias, groupAid, revealedKeysCesr, nextKeysCesr)
+    }
+
     suspend fun inceptRegistry(alias: String): String =
         withContext(Dispatchers.IO) { inner.inceptRegistry(alias) }
 
