@@ -48,8 +48,12 @@ class AndroidKeystoreKeyProvider(
                     requireActivity(),
                     label,
                     algorithm.toLabel(),
-                    onSuccess = { bytes -> cont.resume(PublicKey(bytes, algorithm)) },
-                    onError = { msg -> cont.resumeWithException(KeyProviderException.Backend(msg)) },
+                    onSuccess = { bytes ->
+                        if (cont.isActive) cont.resume(PublicKey(bytes, algorithm))
+                    },
+                    onError = { msg ->
+                        if (cont.isActive) cont.resumeWithException(KeyProviderException.Backend(msg))
+                    },
                 )
             }
         }
@@ -66,9 +70,11 @@ class AndroidKeystoreKeyProvider(
                     requireActivity(),
                     label,
                     message,
-                    onSuccess = { cont.resume(it) },
+                    onSuccess = { if (cont.isActive) cont.resume(it) },
                     onError = { msg ->
-                        cont.resumeWithException(KeyProviderException.AuthFailed(msg))
+                        if (cont.isActive) {
+                            cont.resumeWithException(KeyProviderException.AuthFailed(msg))
+                        }
                     },
                 )
             }

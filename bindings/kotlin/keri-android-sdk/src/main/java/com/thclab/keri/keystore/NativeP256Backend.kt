@@ -5,7 +5,6 @@ import android.security.keystore.KeyProperties
 import android.security.keystore.UserNotAuthenticatedException
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
-import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import java.math.BigInteger
 import java.security.KeyPairGenerator
@@ -113,32 +112,17 @@ class NativeP256Backend : KeystoreBackend {
         onSuccess: (ByteArray) -> Unit,
         onError: (String) -> Unit,
     ) {
-        // androidx.biometric drops authenticate() without any callback when
-        // the activity can no longer host the prompt; fail fast instead so
-        // the caller's continuation always resumes.
-        BiometricGate.blockReason(activity)?.let { return onError(it) }
-        val executor = ContextCompat.getMainExecutor(activity)
+        val session = PromptSession(onSuccess, onError)
         val info = BiometricPrompt.PromptInfo.Builder()
             .setTitle("Sign with KERI key (P-256)")
             .setSubtitle("Authenticate to unlock signing for $TIME_BOUND_SECONDS s")
             .setNegativeButtonText("Cancel")
             .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
             .build()
-
-        val cb = object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                try {
-                    onSuccess(doSign(priv, message))
-                } catch (e: Exception) {
-                    onError(e.message ?: "Signing failed after auth")
-                }
-            }
-            override fun onAuthenticationError(code: Int, msg: CharSequence) {
-                onError("Biometric error $code: $msg")
-            }
-        }
         // No CryptoObject — authorises every time-bound key for the validity window.
-        BiometricPrompt(activity, executor, cb).authenticate(info)
+        showPrompt(activity, info, cryptoObject = null, session = session) {
+            session.succeed(doSign(priv, message))
+        }
     }
 
     private fun doSign(priv: PrivateKey, message: ByteArray): ByteArray {
