@@ -28,8 +28,8 @@ log = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 futures = "0.3"
 url = "2"
-said = "0.5.3-beta"
-cesrox = "2.0.0-beta"
+said = "0.5.3-beta.1"
+cesrox = "2.0.0-beta.8"
 
 # Route this crate's `log` records to logcat. The Rust `log` facade
 # resolves its logger per shared object, so the subscriber the app
@@ -37,7 +37,3 @@ cesrox = "2.0.0-beta"
 # backend here, every log call in these bindings is silently dropped.
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.14"
-
-[patch.crates-io]
-cesrox = { path = "../../../../cesrox/cesr" }
-said = { path = "../../../../cesrox/said" }
