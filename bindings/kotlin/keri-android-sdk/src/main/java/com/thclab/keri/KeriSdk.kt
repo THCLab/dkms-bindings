@@ -3,9 +3,12 @@ package com.thclab.keri
 import com.thclab.keri.uniffi.FfiCredentialStatus
 import com.thclab.keri.uniffi.FfiDelegationConfig
 import com.thclab.keri.uniffi.FfiDelegationRequest
+import com.thclab.keri.uniffi.FfiForward
 import com.thclab.keri.uniffi.FfiGroupRotationConfig
 import com.thclab.keri.uniffi.FfiIdentifierConfig
+import com.thclab.keri.uniffi.FfiIssuedCredential
 import com.thclab.keri.uniffi.FfiKelHead
+import com.thclab.keri.uniffi.FfiPendingRequest
 import com.thclab.keri.uniffi.FfiRotationConfig
 import com.thclab.keri.uniffi.FfiSignedEnvelope
 import com.thclab.keri.uniffi.FfiVerifiedPayload
@@ -66,11 +69,15 @@ class KeriSdk private constructor(
     fun verifyFromCesr(alias: String, cesr: ByteArray) =
         inner.verifyFromCesr(alias, cesr)
 
+    /**
+     * Rotate [alias]'s keys. [witnessThreshold] `null` keeps the current
+     * witness threshold; `0` lets later events stand without receipts.
+     */
     suspend fun rotateKeys(
         alias: String,
         witnessToAdd: List<String> = emptyList(),
         witnessToRemove: List<String> = emptyList(),
-        witnessThreshold: ULong,
+        witnessThreshold: ULong? = null,
     ) = withContext(Dispatchers.IO) {
         inner.rotateKeys(
             alias,
@@ -84,9 +91,9 @@ class KeriSdk private constructor(
      * a device's key from the group's signers.
      *
      * For a 1-of-N group this completes on the acting member's
-     * signature alone. For k-of-N (k >= 2) the surviving co-signers
-     * must independently trigger the same rotation; witnesses collect
-     * the signatures.
+     * signature alone. For k-of-N (k >= 2) the other members co-sign:
+     * deliver each returned [FfiForward] to its `to` AID (e.g. through
+     * mesagkesto); the recipient passes it to [receiveForwards].
      */
     suspend fun rotateGroup(
         alias: String,
@@ -97,7 +104,7 @@ class KeriSdk private constructor(
         witnessToAdd: List<String> = emptyList(),
         witnessToRemove: List<String> = emptyList(),
         witnessThreshold: ULong? = null,
-    ) = withContext(Dispatchers.IO) {
+    ): List<FfiForward> = withContext(Dispatchers.IO) {
         inner.rotateGroup(
             alias,
             groupAid,
@@ -136,31 +143,72 @@ class KeriSdk private constructor(
         inner.rotateRevealGroupMembers(alias, groupAid, revealedKeysCesr, nextKeysCesr)
     }
 
-    suspend fun inceptRegistry(alias: String): String =
-        withContext(Dispatchers.IO) { inner.inceptRegistry(alias) }
+    // ── Credentials (ACDC 2.0, one registry per credential) ─────────
+    //
+    // Presentation-based: the issuer hands the holder a presentation (the
+    // ACDC with its registry), the holder shows it to verifiers, and a
+    // verifier judges it offline against the issuer's KEL. There is no
+    // network status check — a revocation is seen once the revoked
+    // presentation is shown.
 
-    suspend fun issueCredential(alias: String, credentialSaid: String) =
-        withContext(Dispatchers.IO) { inner.issueCredential(alias, credentialSaid) }
-
-    suspend fun revokeCredential(alias: String, credentialSaid: String) =
-        withContext(Dispatchers.IO) { inner.revokeCredential(alias, credentialSaid) }
-
-    suspend fun checkCredential(
+    /**
+     * Issue a credential of the schema with SAID [schema] carrying
+     * [attributesJson] (a JSON object; an `"i"` field targets a holder AID).
+     * Hand [FfiIssuedCredential.presentation] to the holder.
+     *
+     * [FfiIssuedCredential.blinding] is the registry's secret salt and is
+     * **not kept by the SDK**: store it securely (e.g. encrypted with a
+     * Keystore key) — [revokeCredential] needs it.
+     */
+    suspend fun issueCredential(
         alias: String,
-        registryId: String,
-        credentialSaid: String,
-    ): FfiCredentialStatus = withContext(Dispatchers.IO) {
-        inner.checkCredential(alias, registryId, credentialSaid)
+        schema: String,
+        attributesJson: String,
+    ): FfiIssuedCredential = withContext(Dispatchers.IO) {
+        inner.issueCredential(alias, schema, attributesJson)
     }
 
-    fun getCredentialStatus(alias: String, credentialSaid: String): FfiCredentialStatus =
-        inner.getCredentialStatus(alias, credentialSaid)
+    /**
+     * Revoke a credential [alias] issued, given its [presentation] and the
+     * [blinding] returned by [issueCredential]. Returns the presentation in
+     * the revoked state; deliver it to the holder.
+     */
+    suspend fun revokeCredential(
+        alias: String,
+        presentation: ByteArray,
+        blinding: String,
+    ): ByteArray = withContext(Dispatchers.IO) {
+        inner.revokeCredential(alias, presentation, blinding)
+    }
+
+    /**
+     * Judge a presented credential against its issuer's key history as
+     * known to this store's identities and contacts. Purely local.
+     * `Indeterminate` usually means the issuer's KEL is missing or stale:
+     * [importContact] / [queryKelFor] the issuer and retry.
+     */
+    fun verifyCredential(presentation: ByteArray): FfiCredentialStatus =
+        inner.verifyCredential(presentation)
+
+    // ── Forwards ────────────────────────────────────────────────────
+    //
+    // Witnesses keep no mailbox: group events to co-sign and delegation
+    // requests come back from the calls that make them as [FfiForward]s for
+    // the app to deliver (e.g. through mesagkesto).
+
+    /**
+     * Take a forward delivered to [alias] (its `message`) and return the
+     * requests that need this identifier's decision. The senders' KELs
+     * must be known locally.
+     */
+    suspend fun receiveForwards(alias: String, message: ByteArray): List<FfiPendingRequest> =
+        withContext(Dispatchers.IO) { inner.receiveForwards(alias, message) }
 
     // ── High-level facade ───────────────────────────────────────────
     //
     // Mirror the keriox-sdk `Keri` facade so callers get the same
-    // "list my identities / verify against anyone / import by URL or KEL /
-    // check a credential from its id alone" ergonomics. See
+    // "list my identities / verify against anyone / import by URL or KEL"
+    // ergonomics. See
     // FACADE_PARITY.md in the keri-kotlin crate for what the facade covers
     // that this binding does not yet expose.
 
@@ -189,22 +237,6 @@ class KeriSdk private constructor(
      */
     suspend fun importContact(source: String): String =
         withContext(Dispatchers.IO) { inner.importContact(source) }
-
-    /**
-     * Check a credential's status from its self-contained id
-     * (`"<registry>:<said>"`) alone — no need to know which alias or registry
-     * it belongs to. Local pass first, then a best-effort network refresh.
-     * Returns `Unknown` when no known registry knows it (for a foreign
-     * credential, usually the issuer has not been imported yet via
-     * [importContact]).
-     *
-     * The network refresh signs queries with software seeds, so for a
-     * keystore-backed identity it covers only registries already synced
-     * locally. For an explicit, provider-signed network check use
-     * [checkCredential].
-     */
-    suspend fun credentialStatus(credentialId: String): FfiCredentialStatus =
-        withContext(Dispatchers.IO) { inner.credentialStatus(credentialId) }
 
     /**
      * Joiner side of an out-of-band delegated-AID pairing.

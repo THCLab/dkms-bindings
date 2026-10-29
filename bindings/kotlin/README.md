@@ -54,6 +54,32 @@ biometric prompt". Treat it as an auth-required error and retry the next
 time the user is in the foreground; do not hold app-wide locks across a
 sign call expecting it to block until the user authenticates.
 
+## Credentials and forwards
+
+Credentials are ACDC 2.0, each with a registry of its own, and are
+presentation-based (there is no TEL and no network status check):
+
+- `issueCredential(alias, schema, attributesJson)` returns an
+  `FfiIssuedCredential`. Hand its `presentation` to the holder. Store its
+  `blinding` (the registry's secret salt) securely yourself; the SDK does
+  not keep it, and revoking needs it.
+- `revokeCredential(alias, presentation, blinding)` returns the revoked
+  presentation. Deliver it to the holder, because verifiers see a
+  revocation only once it is presented to them.
+- `verifyCredential(presentation)` judges a presented credential offline
+  against the issuer's KEL and returns `Valid`, `Revoked`,
+  `Indeterminate(reason)` (import or refresh the issuer and retry) or
+  `Rejected(reason)`.
+
+Witnesses keep no mailbox. Calls that produce messages for other parties
+(for example `rotateGroup` for a k-of-N group) return
+`FfiForward { to, message }` values, and the app delivers each one to `to`,
+for instance through mesagkesto. The recipient passes the delivered
+`message` to `receiveForwards(alias, message)`, which returns the pending
+requests (delegation or multisig) that need its decision.
+
+See `keri-kotlin/FACADE_PARITY.md` for how the binding maps onto keriox-sdk.
+
 ## Default endpoints
 
 The example app uses the project's cloud witnesses + watcher out of the box:

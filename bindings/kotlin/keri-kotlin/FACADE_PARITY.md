@@ -5,7 +5,7 @@
 | Layer | Path | For |
 |-------|------|-----|
 | High-level facade | crate root (`Keri`, `Identity`, `Group`, …) | most applications |
-| Mid-level API | `keri_sdk::advanced::*` (`KeriStore`, `operations`, `signing`, `tel`, `keyprovider_adapter`, …) | flows the facade does not cover |
+| Mid-level API | `keri_sdk::advanced::*` (`KeriStore`, `operations`, `signing`, `registry`, `keyprovider_adapter`, …) | flows the facade does not cover |
 
 This binding builds on **both**:
 
@@ -48,26 +48,58 @@ store):
 | `list_identities()` | `Keri::identities()` | own identities only; excludes `.contacts/…` and bookkeeping aliases |
 | `verify_any(cesr)` | `Keri::verify(cesr)` | verifies against every known identity + contact; purely local |
 | `import_contact(source)` | `Keri::import_contact(source)` | accepts an OOBI URL or a raw KEL CESR string; stores under `.contacts/<id>` |
-| `credential_status(id)` | `Keri::credential_status(id)` | self-contained `"<registry>:<said>"` id; local pass then network pass |
+| `verify_credential(presentation)` | `Keri::verify_credential(presentation)` | judges a presented ACDC 2.0 credential offline against the issuer's KEL; returns `Valid` / `Revoked` / `Indeterminate { reason }` / `Rejected { reason }` |
 
-The existing per-alias `verify(alias, cesr)`, `incept_registry`,
-`issue_credential`, `revoke_credential`, `check_credential`,
-`get_credential_status` are unchanged.
+---
 
-### Known limitation — provider-backed credential status
+## Credentials (ACDC 2.0, presentation-based)
 
-`Keri::credential_status`'s **network** refresh signs registry queries with
-software seeds (`store.load_signer`), which provider-backed (keystore)
-identities do not have. So for a keystore identity the delegated
-`credential_status` covers only registries already synced locally; for an
-explicit, provider-signed network check, callers use the binding's existing
-`check_credential(alias, registry, said)` (which signs through the host
-keystore via `get_signer`).
+The KERI 1.0 TEL (`incept_registry`, TEL-anchored `issue`/`revoke`,
+`check_credential`, `get_credential_status`, `credential_status(id)`) is
+gone. Each credential is an ACDC 2.0 with a registry of its own:
 
-**SDK change that would close this:** let the facade's network-signing
-operations accept an externally supplied signer / key provider, analogous to
-`IdentityBuilder::key_providers` / `Identity::rotate_with_provider`, which
-already exist for create/rotate.
+- `issue_credential(alias, schema, attributes_json)` →
+  `FfiIssuedCredential { said, registry, acdc, presentation, blinding }`, over
+  `advanced::registry::issue` signed through the host keystore. The ACDC is
+  built like the facade's (`private()` attributes, `rd` = its registry);
+  `attributes_json` is a JSON object whose field order is kept (it is part of
+  the SAID) — an `"i"` field targets a holder.
+- `revoke_credential(alias, presentation, blinding)` → the presentation in
+  the revoked state, over `advanced::registry::revoke`.
+- `verify_credential(presentation)` → `FfiCredentialStatus`, via the facade.
+
+The holder shows `presentation` (ACDC + registry disclosure) to verifiers;
+nothing is looked up on the network, so a verifier learns of a revocation only
+when shown the revoked presentation.
+
+**The bindings do not keep the registry blinding.** Unlike the facade's
+`Identity::issue` (which stores the salt in the store's metadata next to
+software seeds), the binding has no secret store of its own — signing keys
+live in the host keystore — so `blinding` is returned to the app, which must
+store it securely and pass it back to revoke.
+
+Not exposed yet: group issuance (`advanced::registry::issue_group`), IPEX
+grant/admit, re-reading the current presentation of an issued credential.
+
+---
+
+## Forwards instead of witness mailboxes
+
+Witnesses keep no mailbox. Calls that produce messages for other parties
+return them as `FfiForward { to, message }` for the app to deliver (e.g.
+through mesagkesto):
+
+- `rotate_group(...)` → `Vec<FfiForward>` (co-signers of a k-of-N group).
+
+The recipient passes a delivered `message` to
+`receive_forwards(alias, message)` → `Vec<FfiPendingRequest { kind, identifier,
+event, exchange }>` (`kind` = `Delegation` | `Multisig`). Receipts are
+collected by KEL query (`operations::collect_receipts`) inside the calls that
+publish events (`rotate_reveal_group_members`,
+`publish_delegation_to_witnesses`, `issue_credential`, …).
+
+Not exposed yet: acting on a pending request (`approve_delegation`,
+`accept_multisig`); the out-of-band QR delegation flow does not need them.
 
 ---
 
@@ -103,16 +135,16 @@ the SDK facade so other consumers can share them.
 - `request_delegation` / `request_delegation_with_kel` / `import_delegator_kel`
   / `finalize_delegation` / `publish_delegation_to_witnesses`.
 
-  The facade's delegation is **mailbox-based**: `build_delegation_request` →
-  delegator sees it in `pending_requests()` → `approve()` →
-  `DelegationHandle::finalize()`, coordinated through a shared witness. The
-  mobile flow instead exchanges the `dip`/`ixn` CESR **out-of-band** (over a QR
-  channel) and carries the delegator's KEL inline, with no shared witness
-  mailbox between the two devices.
+  The facade's delegation travels as **forwards** the app delivers
+  (`build_delegation_request` → delegator receives it → `approve()` →
+  `DelegationHandle::finalize()`). The mobile flow instead exchanges the
+  `dip`/`ixn` CESR **out-of-band** (over a QR channel) and carries the
+  delegator's KEL inline. `publish_delegation_to_witnesses` then publishes the
+  `dip` and collects the witnesses' receipts by KEL query.
 
   **Facade gap:** an out-of-band delegation path (produce/consume the dip and
   delegating-ixn CESR explicitly, ingest a counterpart KEL directly) alongside
-  the existing mailbox path.
+  the forward-based path.
 
 ### Group rotation
 - `rotate_group(alias, group_aid, config)` — rotate a multisig group with an

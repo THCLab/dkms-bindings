@@ -384,15 +384,16 @@ impl KeriMobileSdk {
     ///
     /// For a 1-of-N group the acting member's signature alone is
     /// sufficient and the rotation completes in this call. For k-of-N
-    /// the surviving co-signers must trigger the same rotation
-    /// independently (or call `accept_multisig` on the mailbox entry
-    /// produced here); witnesses collect the signatures.
+    /// the other members must co-sign: the returned forwards carry the
+    /// rotation to them, and the app delivers each to its `to` (e.g.
+    /// through mesagkesto); the recipient passes it to
+    /// [`Self::receive_forwards`].
     pub async fn rotate_group(
         &self,
         alias: String,
         group_aid: String,
         config: FfiGroupRotationConfig,
-    ) -> Result<(), KeriError> {
+    ) -> Result<Vec<FfiForward>, KeriError> {
         let store = self.open_store()?;
         let mut id = store
             .load(&alias)
@@ -433,9 +434,11 @@ impl KeriMobileSdk {
             witness_threshold: config.witness_threshold,
         };
 
-        keri_sdk::advanced::operations::rotate_group(&mut id, &signer, &group_id, rot_config)
-            .await
-            .map_err(|e| KeriError::Controller(e.to_string()))
+        let forwards =
+            keri_sdk::advanced::operations::rotate_group(&mut id, &signer, &group_id, rot_config)
+                .await
+                .map_err(|e| KeriError::Controller(e.to_string()))?;
+        Ok(forwards.into_iter().map(ffi_forward).collect())
     }
 
     /// The current signing keys of `group_aid` (CESR) as `alias`'s store
@@ -526,6 +529,7 @@ impl KeriMobileSdk {
             vec![],
             vec![],
             witness_threshold,
+            id.keri_version(),
         )
         .map_err(|e| KeriError::Controller(format!("build group rotation: {e}")))?
         .into_bytes();
@@ -534,7 +538,10 @@ impl KeriMobileSdk {
             signer
                 .sign(&rot)
                 .map_err(|e| KeriError::Controller(format!("sign group rotation: {e}")))?,
-        );
+        )
+        .map_err(|e| KeriError::Controller(format!("sign group rotation: {e}")))?;
+        // Signed by this alias alone, with no exchanges for co-signers, so
+        // there is nothing to forward.
         id.finalize_group_event(&rot, sig, vec![])
             .await
             .map_err(|e| KeriError::Controller(format!("finalize group rotation: {e}")))?;
@@ -547,26 +554,14 @@ impl KeriMobileSdk {
             .map(|s| s.witness_config.witnesses)
             .unwrap_or_default();
         for witness in &witnesses {
-            let queries = id
-                .query_mailbox(&group, &[witness.clone()])
-                .map_err(|e| KeriError::Controller(format!("query mailbox: {e}")))?;
-            for qry in queries {
-                let encoded = qry
-                    .encode()
-                    .map_err(|e| KeriError::Controller(format!("encode query: {e}")))?;
-                let qsig = SelfSigningPrefix::new(
-                    signer.signing_code(),
-                    signer
-                        .sign(&encoded)
-                        .map_err(|e| KeriError::Controller(format!("sign query: {e}")))?,
-                );
-                if let Err(e) = id.finalize_query_mailbox(vec![(qry, qsig)]).await {
-                    log::warn!(
-                        "group rotation: mailbox query to {} failed: {e}",
+            keri_sdk::advanced::operations::collect_receipts(&mut id, &signer, &group, witness)
+                .await
+                .map_err(|e| {
+                    KeriError::Controller(format!(
+                        "group rotation: collect receipts from {}: {e}",
                         witness.to_str()
-                    );
-                }
-            }
+                    ))
+                })?;
         }
         let sn_after = id
             .find_state(&group)
@@ -581,94 +576,82 @@ impl KeriMobileSdk {
         Ok(sn_after)
     }
 
-    pub async fn incept_registry(&self, alias: String) -> Result<String, KeriError> {
-        let store = self.open_store()?;
-        let mut id = store.load(&alias).map_err(|e| KeriError::Storage(e.to_string()))?;
-        let signer = self.get_signer(&alias).await?;
-
-        let reg_id = keri_sdk::advanced::operations::incept_registry(&mut id, signer)
-            .await
-            .map_err(|e| KeriError::Controller(e.to_string()))?;
-        store
-            .save_registry(&alias, &reg_id)
-            .map_err(|e| KeriError::Storage(e.to_string()))?;
-        Ok(reg_id.to_str())
-    }
-
+    /// Issue a credential: an ACDC 2.0 of the schema with SAID `schema`,
+    /// carrying `attributes_json` (a JSON object; an `"i"` field makes it
+    /// targeted at that holder AID), in a private registry of its own. The
+    /// registry inception and the issuance are anchored in `alias`'s KEL
+    /// and the witnesses' receipts collected.
+    ///
+    /// Returns the presentation to hand to the holder and the registry's
+    /// blinding salt. The bindings do not keep the blinding: store it
+    /// securely, it is needed to revoke the credential.
     pub async fn issue_credential(
         &self,
         alias: String,
-        credential_said: String,
-    ) -> Result<(), KeriError> {
+        schema: String,
+        attributes_json: String,
+    ) -> Result<FfiIssuedCredential, KeriError> {
+        let attributes = parse_attributes(&attributes_json)?;
         let store = self.open_store()?;
         let mut id = store.load(&alias).map_err(|e| KeriError::Storage(e.to_string()))?;
         let signer = self.get_signer(&alias).await?;
+        let issuer = id.id().to_str();
+        let salt = keri_sdk::advanced::Salt::random();
+        let blinding = keri_sdk::advanced::Blinding::Private(salt.clone());
 
-        let said: keri_core::actor::prelude::SelfAddressingIdentifier =
-            credential_said
-                .parse()
-                .map_err(|e| KeriError::Internal(format!("{e}")))?;
-        keri_sdk::advanced::operations::issue(&mut id, signer, said)
-            .await
-            .map_err(|e| KeriError::Controller(e.to_string()))
+        let presentation = keri_sdk::advanced::registry::issue(
+            &mut id,
+            signer,
+            &blinding,
+            |registry| {
+                keri_sdk::acdc::Acdc::builder(&issuer, &schema)
+                    .private()
+                    .registry(registry.to_string())
+                    .attributes(attributes)
+                    .build(keri_sdk::acdc::Kind::Json, keri_sdk::acdc::HashFunctionCode::Blake3_256)
+            },
+        )
+        .await
+        .map_err(|e| KeriError::Controller(e.to_string()))?;
+
+        let acdc = &presentation.acdc;
+        Ok(FfiIssuedCredential {
+            said: acdc.said().to_string(),
+            registry: acdc.registry().unwrap_or_default().to_string(),
+            acdc: acdc_text(acdc)?,
+            presentation: encode_presentation(&presentation)?,
+            blinding: salt.to_qb64(),
+        })
     }
 
+    /// Revoke a credential `alias` issued. `presentation` is the
+    /// credential as [`Self::issue_credential`] returned it (or any later
+    /// presentation of it) and `blinding` the salt returned with it.
+    ///
+    /// Returns the presentation in the revoked state. Verifiers learn of
+    /// the revocation only when it is presented to them, so deliver it to
+    /// the holder.
     pub async fn revoke_credential(
         &self,
         alias: String,
-        credential_said: String,
-    ) -> Result<(), KeriError> {
+        presentation: Vec<u8>,
+        blinding: String,
+    ) -> Result<Vec<u8>, KeriError> {
+        let acdc = parse_presentation(&presentation)?.acdc;
+        let salt = keri_sdk::advanced::Salt::from_qb64(&blinding)
+            .map_err(|e| KeriError::Internal(format!("invalid blinding: {e}")))?;
         let store = self.open_store()?;
         let mut id = store.load(&alias).map_err(|e| KeriError::Storage(e.to_string()))?;
         let signer = self.get_signer(&alias).await?;
-
-        let said: keri_core::actor::prelude::SelfAddressingIdentifier =
-            credential_said
-                .parse()
-                .map_err(|e| KeriError::Internal(format!("{e}")))?;
-        keri_sdk::advanced::operations::revoke(&mut id, signer, &said)
-            .await
-            .map_err(|e| KeriError::Controller(e.to_string()))
-    }
-
-    pub async fn check_credential(
-        &self,
-        alias: String,
-        registry_id: String,
-        credential_said: String,
-    ) -> Result<FfiCredentialStatus, KeriError> {
-        let store = self.open_store()?;
-        let id = store.load(&alias).map_err(|e| KeriError::Storage(e.to_string()))?;
-        let signer = self.get_signer(&alias).await?;
-
-        let reg_id: keri_controller::IdentifierPrefix = registry_id
-            .parse()
-            .map_err(|e| KeriError::Internal(format!("{e}")))?;
-        let said: keri_core::actor::prelude::SelfAddressingIdentifier =
-            credential_said
-                .parse()
-                .map_err(|e| KeriError::Internal(format!("{e}")))?;
-
-        let status = keri_sdk::advanced::tel::check_credential_status(&id, &signer, &reg_id, &said)
-            .await
-            .map_err(|e| KeriError::Controller(e.to_string()))?;
-        Ok(map_status(status))
-    }
-
-    pub fn get_credential_status(
-        &self,
-        alias: String,
-        credential_said: String,
-    ) -> Result<FfiCredentialStatus, KeriError> {
-        let store = self.open_store()?;
-        let id = store.load(&alias).map_err(|e| KeriError::Storage(e.to_string()))?;
-        let said: keri_core::actor::prelude::SelfAddressingIdentifier =
-            credential_said
-                .parse()
-                .map_err(|e| KeriError::Internal(format!("{e}")))?;
-        let status = keri_sdk::advanced::tel::get_credential_status(&id, &said)
-            .map_err(|e| KeriError::Controller(e.to_string()))?;
-        Ok(map_status(status))
+        let revoked = keri_sdk::advanced::registry::revoke(
+            &mut id,
+            signer,
+            &keri_sdk::advanced::Blinding::Private(salt),
+            acdc,
+        )
+        .await
+        .map_err(|e| KeriError::Controller(e.to_string()))?;
+        encode_presentation(&revoked)
     }
 
     /// Ingest a delegator's KEL CESR stream into `alias`'s local
@@ -816,8 +799,8 @@ impl KeriMobileSdk {
             .load(&alias)
             .map_err(|e| KeriError::Storage(e.to_string()))?;
         let signer = self.get_signer(&alias).await?;
-        // The mailbox holding this device's witness receipt belongs to
-        // its *delegated* identifier, not to the alias's current one.
+        // The receipts to collect are for this device's *delegated*
+        // identifier, not for the alias's current one.
         // Until the promotion below runs, `id.id()` is still the
         // throwaway precursor `mint_delegation` created — asking about
         // that fetches the precursor's own receipts and never the one
@@ -827,17 +810,33 @@ impl KeriMobileSdk {
         let delegated_prefix = store
             .load_delegated_prefix(&alias)
             .unwrap_or_else(|_| id.id().clone());
+        if id.get_kel(&delegator).is_none() {
+            return Err(KeriError::Controller(format!(
+                "the delegator {delegator} KEL is not known locally; import it first"
+            )));
+        }
+        let witnesses = id.witnesses();
+        if witnesses.is_empty() {
+            return Err(KeriError::Controller(format!(
+                "{} has no witnesses configured",
+                id.id()
+            )));
+        }
         id.notify_witnesses()
             .await
             .map_err(|e| KeriError::Controller(e.to_string()))?;
-        keri_sdk::advanced::operations::complete_delegation(
-            &mut id,
-            &signer,
-            &delegated_prefix,
-            &delegator,
-        )
-        .await
-        .map_err(|e| KeriError::Controller(e.to_string()))?;
+        // The delegator's approval already arrived out of band
+        // (`finalize_delegation`); what is left is the witnesses' receipts.
+        for witness in &witnesses {
+            keri_sdk::advanced::operations::collect_receipts(
+                &mut id,
+                &signer,
+                &delegated_prefix,
+                witness,
+            )
+            .await
+            .map_err(|e| KeriError::Controller(e.to_string()))?;
+        }
         // If the witness pull cleared the `dip` from escrow, promote the alias
         // to operate under its delegated AID (same swap as finalize_delegation).
         self.promote_delegated_alias(&store, &id, &alias)?;
@@ -1038,10 +1037,9 @@ impl KeriMobileSdk {
             // `WrongSignatureTypeError` without ever checking the bytes. Every
             // peer lookup failed identically, so such a device could never
             // hydrate a single peer KEL.
-            queries.push((
-                qry,
-                SelfSigningPrefix::new(signer.signing_code(), sig_bytes),
-            ));
+            let sig = SelfSigningPrefix::new(signer.signing_code(), sig_bytes)
+                .map_err(|e| KeriError::Controller(format!("signature: {e}")))?;
+            queries.push((qry, sig));
         }
 
         let total = queries.len();
@@ -1253,7 +1251,7 @@ impl KeriMobileSdk {
     //
     // These delegate to the keriox-sdk `Keri` facade so Android callers get the
     // same "list my identities / verify against anyone / import by URL or KEL /
-    // check a credential from its id alone" ergonomics as the Rust facade.
+    // judge a presented credential" ergonomics as the Rust facade.
     //
     // The facade is built with `Keri::from_store`, which wraps the *same*
     // cached `KeriStore` this SDK already holds and shares its controller cache
@@ -1304,28 +1302,68 @@ impl KeriMobileSdk {
         Ok(self.facade()?.import_contact(&source).await?.to_string())
     }
 
-    /// Check whether a credential is currently `Issued`, `Revoked`, or
-    /// `Unknown`, from its self-contained id (`"<registry>:<said>"`) alone —
-    /// the caller does not have to track which alias or registry it belongs
-    /// to. Delegates to `keri_sdk::Keri::credential_status`: a local pass over
-    /// every known identity and contact first (no network), then a best-effort
-    /// network refresh. Returns `Unknown` when no registry anywhere knows the
-    /// credential (for a foreign credential, usually the issuer has not been
-    /// imported yet — [`Self::import_contact`]).
+    /// Judge a presented credential (a presentation from
+    /// [`Self::issue_credential`] / [`Self::revoke_credential`], as the
+    /// holder shows it) against its issuer's key history as known to any
+    /// identity or contact of this store. Delegates to
+    /// `keri_sdk::Keri::verify_credential`: purely local, no network. The
+    /// state is the state presented — there is no network status check.
     ///
-    /// Note: the facade's network refresh signs queries with software seeds, so
-    /// for a provider-backed (keystore) identity it covers only registries
-    /// already synced locally. For an explicit, provider-signed network check
-    /// use [`Self::check_credential`].
-    pub async fn credential_status(
+    /// `Indeterminate` usually means the issuer's KEL is not known here or
+    /// is stale: import or refresh it ([`Self::import_contact`],
+    /// [`Self::query_kel_for`]) and retry.
+    pub fn verify_credential(
         &self,
-        credential_id: String,
+        presentation: Vec<u8>,
     ) -> Result<FfiCredentialStatus, KeriError> {
-        let id: keri_sdk::CredentialId = credential_id
-            .parse()
-            .map_err(|e| KeriError::Internal(format!("invalid credential id: {e}")))?;
-        let status = self.facade()?.credential_status(&id).await?;
+        let status = self.facade()?.verify_credential(&presentation)?;
         Ok(map_facade_status(status))
+    }
+
+    /// Take a message delivered to `alias` (a forward another party
+    /// produced, such as a group event to co-sign or a delegation
+    /// request, carried by the app through mesagkesto or any channel) and
+    /// return the requests that need this identifier's decision. The
+    /// senders' KELs must be known locally.
+    pub async fn receive_forwards(
+        &self,
+        alias: String,
+        message: Vec<u8>,
+    ) -> Result<Vec<FfiPendingRequest>, KeriError> {
+        use keri_controller::mailbox_updating::ActionRequired;
+        let store = self.open_store()?;
+        let mut id = store
+            .load(&alias)
+            .map_err(|e| KeriError::Storage(e.to_string()))?;
+        let requests = keri_sdk::advanced::operations::receive_forwards(&mut id, &message)
+            .await
+            .map_err(|e| KeriError::Controller(e.to_string()))?;
+        requests
+            .into_iter()
+            .map(|request| {
+                let (kind, identifier) = match &request {
+                    keri_sdk::advanced::PendingRequest::Delegation(r) => {
+                        (FfiPendingRequestKind::Delegation, r.identifier())
+                    }
+                    keri_sdk::advanced::PendingRequest::Multisig(r) => {
+                        (FfiPendingRequestKind::Multisig, r.group_prefix())
+                    }
+                };
+                let (event, exchange) = match request.into_action_required() {
+                    ActionRequired::DelegationRequest(ev, exn)
+                    | ActionRequired::MultisigRequest(ev, exn) => (
+                        ev.encode().map_err(|e| KeriError::Internal(e.to_string()))?,
+                        exn.encode().map_err(|e| KeriError::Internal(e.to_string()))?,
+                    ),
+                };
+                Ok(FfiPendingRequest {
+                    kind,
+                    identifier: identifier.to_str(),
+                    event: String::from_utf8_lossy(&event).into_owned(),
+                    exchange: String::from_utf8_lossy(&exchange).into_owned(),
+                })
+            })
+            .collect()
     }
 }
 
@@ -1692,16 +1730,66 @@ fn parse_oobi_json(s: &str) -> Result<keri_controller::Oobi, KeriError> {
 /// Map the high-level facade's credential status onto the FFI enum.
 fn map_facade_status(s: keri_sdk::CredentialStatus) -> FfiCredentialStatus {
     match s {
-        keri_sdk::CredentialStatus::Issued => FfiCredentialStatus::Issued,
+        keri_sdk::CredentialStatus::Issued => FfiCredentialStatus::Valid,
         keri_sdk::CredentialStatus::Revoked => FfiCredentialStatus::Revoked,
-        keri_sdk::CredentialStatus::Unknown => FfiCredentialStatus::Unknown,
+        keri_sdk::CredentialStatus::Indeterminate(reason) => {
+            FfiCredentialStatus::Indeterminate { reason }
+        }
+        keri_sdk::CredentialStatus::Rejected(reason) => FfiCredentialStatus::Rejected { reason },
     }
 }
 
-fn map_status(s: keri_sdk::advanced::types::CredentialStatus) -> FfiCredentialStatus {
-    match s {
-        keri_sdk::advanced::types::CredentialStatus::Issued => FfiCredentialStatus::Issued,
-        keri_sdk::advanced::types::CredentialStatus::Revoked => FfiCredentialStatus::Revoked,
-        keri_sdk::advanced::types::CredentialStatus::Unknown => FfiCredentialStatus::Unknown,
+fn ffi_forward(forward: keri_sdk::advanced::Forward) -> FfiForward {
+    FfiForward {
+        to: forward.to.to_str(),
+        message: forward.message,
+    }
+}
+
+/// Credential attributes from a JSON object, keeping its field order (part
+/// of the SAID). Reserved labels (`i`, `dt`, …) go where ACDC puts them.
+fn parse_attributes(json: &str) -> Result<keri_sdk::acdc::Block, KeriError> {
+    let value: keri_sdk::acdc::Value = serde_json::from_str(json)
+        .map_err(|e| KeriError::Internal(format!("attributes are not JSON: {e}")))?;
+    let keri_sdk::acdc::Value::Object(fields) = value else {
+        return Err(KeriError::Internal("attributes must be a JSON object".into()));
+    };
+    Ok(fields
+        .into_iter()
+        .fold(keri_sdk::acdc::Block::new(), |block, (label, value)| block.with(label, value)))
+}
+
+fn parse_presentation(bytes: &[u8]) -> Result<keri_sdk::advanced::Presentation, KeriError> {
+    keri_sdk::advanced::Presentation::parse(bytes)
+        .map_err(|e| KeriError::Internal(format!("invalid presentation: {e}")))
+}
+
+fn encode_presentation(p: &keri_sdk::advanced::Presentation) -> Result<Vec<u8>, KeriError> {
+    p.to_cesr()
+        .map_err(|e| KeriError::Internal(format!("encode presentation: {e}")))
+}
+
+fn acdc_text(acdc: &keri_sdk::acdc::Acdc) -> Result<String, KeriError> {
+    String::from_utf8(acdc.raw().to_vec())
+        .map_err(|e| KeriError::Internal(format!("ACDC is not text: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attributes_keep_order_and_place_reserved_fields() {
+        let block =
+            parse_attributes(r#"{"name":"Zoe","i":"EHolder","score":3}"#).expect("attributes");
+        let labels: Vec<&str> = block.iter().map(|(l, _)| l).collect();
+        assert_eq!(labels, ["d", "i", "name", "score"]);
+        assert_eq!(block.issuee(), Some("EHolder"));
+    }
+
+    #[test]
+    fn attributes_must_be_an_object() {
+        assert!(parse_attributes("[1,2]").is_err());
+        assert!(parse_attributes("not json").is_err());
     }
 }
