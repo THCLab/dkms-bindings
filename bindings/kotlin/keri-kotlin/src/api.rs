@@ -1330,7 +1330,7 @@ impl KeriMobileSdk {
         alias: String,
         message: Vec<u8>,
     ) -> Result<Vec<FfiPendingRequest>, KeriError> {
-        use keri_controller::mailbox_updating::ActionRequired;
+        use keri_controller::ActionRequired;
         let store = self.open_store()?;
         let mut id = store
             .load(&alias)

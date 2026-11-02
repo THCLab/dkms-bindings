@@ -15,10 +15,10 @@ path = "src/bin/uniffi-bindgen.rs"
 [dependencies]
 uniffi = { version = "0.32.0", features = ["tokio", "cli"] }
 async-trait = "0.1"
-keri-sdk = { path = "../../../../keriox/keriox_sdk", features = ["keyprovider"] }
-keri-keyprovider = { path = "../../../../keriox/keri_keyprovider", features = ["host", "software"] }
-keri-core = { path = "../../../../keriox/keriox_core" }
-keri-controller = { path = "../../../../keriox/components/controller" }
+keri-sdk = { version = "0.19.0-rc.9", features = ["keyprovider"] }
+keri-keyprovider = { version = "0.19.0-rc.9", features = ["host", "software"] }
+keri-core = "0.19.0-rc.9"
+keri-controller = "0.19.0-rc.9"
 tokio = { version = "1", features = ["rt", "macros", "rt-multi-thread"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
