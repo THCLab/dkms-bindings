@@ -463,3 +463,9 @@ async fn a_joined_member_approves_a_new_device_for_the_group() {
     let id = store.load("id").unwrap();
     assert_eq!(id.find_state(&identity.parse().unwrap()).unwrap().sn, 4);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_identity_without_a_watcher_has_no_end_role_to_hand_on() {
+    let (phone, _, _) = phone_with_device_aid().await;
+    assert_eq!(phone.sdk.export_watcher_endrole("id".into()).unwrap(), None);
+}

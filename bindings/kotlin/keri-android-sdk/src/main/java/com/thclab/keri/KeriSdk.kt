@@ -396,6 +396,13 @@ class KeriSdk private constructor(
     fun listWatcherLocations(alias: String): List<String> =
         inner.listWatcherLocations(alias)
 
+    /**
+     * [alias]'s signed watcher end-role as CESR, or null when it has
+     * authorized no watcher. A device joining the identity cannot sign one
+     * for the group, so the approver hands it this.
+     */
+    fun exportWatcherEndrole(alias: String): String? = inner.exportWatcherEndrole(alias)
+
     /** Whether `alias` has at least one watcher. Auth gates on this. */
     fun hasWatcher(alias: String): Boolean = inner.hasWatcher(alias)
 

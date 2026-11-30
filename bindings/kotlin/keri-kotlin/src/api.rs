@@ -927,6 +927,39 @@ impl KeriMobileSdk {
         Ok(!self.list_watchers(alias)?.is_empty())
     }
 
+    /// `alias`'s signed watcher end-role reply(ies) as a CESR stream, or
+    /// `None` when it has authorized no watcher.
+    ///
+    /// A device that joins this identity as a member cannot sign a watcher
+    /// authorization for the group itself, and without one it cannot open
+    /// the identity's mailbox; the approver hands it this one (the desktop's
+    /// `export_watcher_endrole_cesr`).
+    pub fn export_watcher_endrole(&self, alias: String) -> Result<Option<String>, KeriError> {
+        use keri_core::event_message::signed_event_message::{Message, Op};
+        use keri_core::oobi::Role;
+        let store = self.open_store()?;
+        let id = store
+            .load(&alias)
+            .map_err(|e| KeriError::Storage(e.to_string()))?;
+        let replies = id
+            .inner()
+            .ok_or_else(|| {
+                KeriError::Internal("export_watcher_endrole requires the redb storage backend".into())
+            })?
+            .known_events
+            .oobi_manager
+            .get_end_role(id.id(), Role::Watcher)
+            .map_err(|e| KeriError::Storage(e.to_string()))?
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for r in replies {
+            if let Ok(bytes) = Message::Op(Op::Reply(r)).to_cesr() {
+                out.extend_from_slice(&bytes);
+            }
+        }
+        Ok((!out.is_empty()).then(|| String::from_utf8_lossy(&out).into_owned()))
+    }
+
     /// LocationScheme JSON strings for the watchers `alias` was
     /// configured against. Mirrors `list_witnesses` so the UI can show
     /// the watcher URL next to the EID without re-resolving the OOBI.
