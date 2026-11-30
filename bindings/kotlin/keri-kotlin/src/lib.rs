@@ -1,6 +1,9 @@
 uniffi::setup_scaffolding!("keri");
 
 mod api;
+mod device_admin;
+#[cfg(test)]
+mod device_admin_tests;
 mod error;
 mod key_provider;
 mod types;

@@ -15,10 +15,10 @@ use crate::types::*;
 /// labels so signing and rotation pick the correct host-side secret after
 /// rotations have caused labels to diverge from the human-facing alias.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct KeyState {
-    current_label: String,
-    next_label: String,
-    version: u32,
+pub(crate) struct KeyState {
+    pub(crate) current_label: String,
+    pub(crate) next_label: String,
+    pub(crate) version: u32,
 }
 
 async fn resolve_location_scheme(url: &str) -> Result<keri_core::oobi::LocationScheme, KeriError> {
@@ -38,7 +38,7 @@ async fn resolve_location_scheme(url: &str) -> Result<keri_core::oobi::LocationS
         .map_err(|e| KeriError::Network(format!("invalid LocationScheme from '{url}': {e}")))
 }
 
-fn basic_prefix_for(
+pub(crate) fn basic_prefix_for(
     algo: SignatureAlgo,
     pk_bytes: Vec<u8>,
     transferable: bool,
@@ -66,7 +66,7 @@ fn signer_algorithm(a: SignatureAlgo) -> keri_core::signer::SignerAlgorithm {
 /// Top-level mobile SDK object. One instance per app process.
 #[derive(uniffi::Object)]
 pub struct KeriMobileSdk {
-    db_path: PathBuf,
+    pub(crate) db_path: PathBuf,
     key_factory: OnceLock<Arc<HostKeyProviderFactory>>,
     store: Mutex<Option<Arc<keri_sdk::advanced::KeriStore>>>,
 }
@@ -290,6 +290,7 @@ impl KeriMobileSdk {
         alias: String,
         config: FfiRotationConfig,
     ) -> Result<(), KeriError> {
+        self.refuse_member_key_rotation(&alias)?;
         let factory = self.factory()?;
         let store = self.open_store()?;
         let mut id = store.load(&alias).map_err(|e| KeriError::Storage(e.to_string()))?;
@@ -1498,7 +1499,7 @@ impl KeriMobileSdk {
         })
     }
 
-    fn factory(&self) -> Result<Arc<HostKeyProviderFactory>, KeriError> {
+    pub(crate) fn factory(&self) -> Result<Arc<HostKeyProviderFactory>, KeriError> {
         self.key_factory
             .get()
             .cloned()
@@ -1570,7 +1571,7 @@ impl KeriMobileSdk {
         Ok(())
     }
 
-    fn open_store(&self) -> Result<Arc<keri_sdk::advanced::KeriStore>, KeriError> {
+    pub(crate) fn open_store(&self) -> Result<Arc<keri_sdk::advanced::KeriStore>, KeriError> {
         let mut guard = self.store.lock().unwrap();
         if let Some(s) = guard.as_ref() {
             return Ok(s.clone());
@@ -1669,7 +1670,7 @@ impl KeriMobileSdk {
         }
     }
 
-    fn save_key_state(&self, alias: &str, state: &KeyState) -> Result<(), KeriError> {
+    pub(crate) fn save_key_state(&self, alias: &str, state: &KeyState) -> Result<(), KeriError> {
         let path = self.key_state_path(alias);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -1678,12 +1679,12 @@ impl KeriMobileSdk {
         Ok(())
     }
 
-    fn load_key_state(&self, alias: &str) -> Result<KeyState, KeriError> {
+    pub(crate) fn load_key_state(&self, alias: &str) -> Result<KeyState, KeriError> {
         let bytes = std::fs::read(self.key_state_path(alias))?;
         Ok(serde_json::from_slice(&bytes)?)
     }
 
-    async fn get_signer(
+    pub(crate) async fn get_signer(
         &self,
         alias: &str,
     ) -> Result<keri_sdk::advanced::keyprovider_adapter::KeriSigner, KeriError> {
