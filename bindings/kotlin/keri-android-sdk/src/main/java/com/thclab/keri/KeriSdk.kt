@@ -149,10 +149,12 @@ class KeriSdk private constructor(
     // each of these signs one or more events.
 
     /**
-     * Approve a delegated inception: anchor [dipCesr]'s seal in [alias]'s own
-     * KEL (the identity is the delegator), signed at this device's position
-     * in the current key set, and publish it. Returns the signed `ixn` the
-     * delegatee passes to [finalizeDelegation].
+     * Approve a delegated inception: anchor [dipCesr]'s seal in its
+     * delegator's KEL, signed at this device's position in the current key
+     * set, and publish it. [alias] is the identity alias on the phone that
+     * created the identity, or this phone's member alias on one that joined
+     * it. Returns the signed `ixn` the delegatee passes to
+     * [finalizeDelegation].
      */
     suspend fun approveDelegation(alias: String, dipCesr: String): String =
         withContext(Dispatchers.IO) { inner.approveDelegation(alias, dipCesr) }

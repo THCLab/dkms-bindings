@@ -193,12 +193,15 @@ impl KeriMobileSdk {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl KeriMobileSdk {
-    /// Approve a delegated inception: anchor `dip_cesr`'s seal in `alias`'s
-    /// own KEL with an `ixn`, signed by this device at its own position in
+    /// Approve a delegated inception: anchor `dip_cesr`'s seal in its
+    /// delegator's KEL with an `ixn`, signed by this device at its own position in
     /// the current key set, and publish it.
     ///
-    /// `alias` is the delegator — the identity alias. Returns the signed
-    /// `ixn` as CESR, which the delegatee passes to `finalize_delegation`.
+    /// `alias` is the identity alias on the device that created the
+    /// identity, or this device's member alias on a device that joined it
+    /// (the `ixn` then goes into the group's KEL, which the dip names as
+    /// its delegator). Returns the signed `ixn` as CESR, which the
+    /// delegatee passes to `finalize_delegation`.
     pub async fn approve_delegation(
         &self,
         alias: String,
@@ -214,17 +217,26 @@ impl KeriMobileSdk {
             dip.digest().map_err(ctl("dip digest"))?,
         ));
 
+        let delegator = match &dip.data.event_data {
+            keri_core::event::event_data::EventData::Dip(d) => d.delegator.clone(),
+            _ => return Err(KeriError::Controller("not a delegated inception".into())),
+        };
+
         let store = self.open_store()?;
         let mut id = store
             .load(&alias)
             .map_err(|e| KeriError::Storage(e.to_string()))?;
-        let me = id.id().clone();
+        // The identity alias anchors in its own KEL; a device that joined
+        // the identity anchors in the group's, as one of its members.
+        let acting_as_group = id.id() == &delegator;
         let signer = self.get_signer(&alias).await?;
-        let state = id.find_state(&me).map_err(ctl("read state"))?;
+        let state = id
+            .find_state(&delegator)
+            .map_err(ctl("read delegator state"))?;
         let index = key_position(&state.current.public_keys, &signer.basic_prefix(true))
             .ok_or_else(|| {
                 KeriError::Controller(format!(
-                    "{alias} signs with a key that is not one of {me}'s current keys"
+                    "{alias} signs with a key that is not one of {delegator}'s current keys"
                 ))
             })?;
 
@@ -235,11 +247,18 @@ impl KeriMobileSdk {
         )
         .map_err(ctl("build ixn"))?;
         let bytes = ixn.encode().map_err(ctl("encode ixn"))?;
-        let sig = IndexedSignature::new_both_same(sign(&signer, &bytes)?, index as u16);
-        id.finalize_anchor_multi(&bytes, vec![sig.clone()])
-            .await
-            .map_err(ctl("save ixn"))?;
-        self.publish_and_collect(&mut id, &signer, &me, state.sn + 1)
+        let raw_sig = sign(&signer, &bytes)?;
+        let sig = IndexedSignature::new_both_same(raw_sig.clone(), index as u16);
+        if acting_as_group {
+            id.finalize_anchor_multi(&bytes, vec![sig.clone()])
+                .await
+                .map_err(ctl("save ixn"))?;
+        } else {
+            id.finalize_group_event(&bytes, raw_sig, vec![])
+                .await
+                .map_err(ctl("save ixn"))?;
+        }
+        self.publish_and_collect(&mut id, &signer, &delegator, state.sn + 1)
             .await?;
         signed_notice_cesr(ixn, vec![sig])
     }

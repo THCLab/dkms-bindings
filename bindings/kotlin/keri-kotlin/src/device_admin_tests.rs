@@ -413,3 +413,53 @@ async fn a_member_key_is_not_rotated_on_its_own() {
     let signer = phone.sdk.get_signer("id").await.unwrap();
     assert!(same_key(&signer.basic_prefix(true), &own_key(&phone, "dev")));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_joined_member_approves_a_new_device_for_the_group() {
+    let (phone, identity, _) = phone_with_device_aid().await;
+    let second = device("second");
+    second.sdk.create_identifier("member".into(), no_witnesses()).await.unwrap();
+    let second_key = own_key(&second, "member");
+    phone
+        .sdk
+        .migrate_single_to_group("id".into(), "dev".into(), second_key.to_str())
+        .await
+        .unwrap();
+    let group_kel = phone.sdk.export_kel_cesr_for("id".into(), identity.clone()).unwrap();
+    second.sdk.import_kel("member".into(), group_kel).await.unwrap();
+
+    // A third device asks the group to delegate its Device AID; the joined
+    // member (not the creator) approves it.
+    let third = device("third");
+    let request = third
+        .sdk
+        .request_delegation_with_kel(
+            "dev".into(),
+            FfiDelegationConfig {
+                delegator_aid: identity.clone(),
+                witness_urls: vec![],
+                witness_threshold: 0,
+                algorithm: SignatureAlgo::Ed25519,
+            },
+            String::from_utf8(
+                second.sdk.export_kel_cesr_for("member".into(), identity.clone()).unwrap(),
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let seal = second
+        .sdk
+        .approve_delegation("member".into(), request.dip_cesr)
+        .await
+        .expect("a member approves for the group");
+    third.sdk.finalize_delegation("dev".into(), seal).await.expect("the seal verifies");
+    assert_eq!(third.sdk.load_identifier("dev".into()).unwrap(), request.delegated_aid);
+
+    // The creator accepts the member's ixn.
+    let updated = second.sdk.export_kel_cesr_for("member".into(), identity.clone()).unwrap();
+    phone.sdk.import_kel("id".into(), updated).await.unwrap();
+    let store = phone.sdk.open_store().unwrap();
+    let id = store.load("id").unwrap();
+    assert_eq!(id.find_state(&identity.parse().unwrap()).unwrap().sn, 4);
+}
