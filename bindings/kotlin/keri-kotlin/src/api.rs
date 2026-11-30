@@ -94,6 +94,11 @@ fn init_logging() {
     }
 }
 
+/// How long `publish_delegation_to_witnesses` waits for the witnesses to
+/// receipt a delegated inception: 20 × 1 s, as long as the desktop waits.
+const DELEGATION_PULL_ATTEMPTS: u32 = 20;
+const DELEGATION_PULL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
 #[uniffi::export(async_runtime = "tokio")]
 impl KeriMobileSdk {
     #[uniffi::constructor]
@@ -826,21 +831,61 @@ impl KeriMobileSdk {
         id.notify_witnesses()
             .await
             .map_err(|e| KeriError::Controller(e.to_string()))?;
+        // A delegated inception waits in escrow until it is receipted, and an
+        // escrowed event is not in the queue `notify_witnesses` sends: send
+        // the dip itself. Its digest is the delegated AID.
+        if let keri_controller::IdentifierPrefix::SelfAddressing(said) = &delegated_prefix {
+            match id.publish_approved_delegated_event(&said.said).await {
+                Ok(true) => {}
+                Ok(false) => log::warn!(
+                    "publish_delegation_to_witnesses: no approval known for {delegated_prefix}"
+                ),
+                Err(e) => {
+                    return Err(KeriError::Controller(format!(
+                        "send {delegated_prefix}'s inception to its witnesses: {e}"
+                    )));
+                }
+            }
+        }
         // The delegator's approval already arrived out of band
         // (`finalize_delegation`); what is left is the witnesses' receipts.
-        for witness in &witnesses {
-            keri_sdk::advanced::operations::collect_receipts(
-                &mut id,
-                &signer,
-                &delegated_prefix,
-                witness,
-            )
-            .await
-            .map_err(|e| KeriError::Controller(e.to_string()))?;
+        // Witnesses receipt with latency, and a delegated inception is
+        // accepted only with the delegator's anchoring event receipted too,
+        // so ask for the delegator's KEL first and then the dip's, until the
+        // dip is accepted (as the desktop's `complete_device_delegation`).
+        for attempt in 0..DELEGATION_PULL_ATTEMPTS {
+            if attempt > 0 {
+                tokio::time::sleep(DELEGATION_PULL_INTERVAL).await;
+            }
+            for witness in &witnesses {
+                for about in [&delegator, &delegated_prefix] {
+                    if let Err(e) = keri_sdk::advanced::operations::collect_receipts(
+                        &mut id, &signer, about, witness,
+                    )
+                    .await
+                    {
+                        log::debug!(
+                            "publish_delegation_to_witnesses: {} about {about}: {e}",
+                            witness.to_str()
+                        );
+                    }
+                }
+            }
+            if id.find_state(&delegated_prefix).is_ok() {
+                break;
+            }
         }
-        // If the witness pull cleared the `dip` from escrow, promote the alias
-        // to operate under its delegated AID (same swap as finalize_delegation).
+        // Promote the alias to operate under its delegated AID (same swap as
+        // finalize_delegation) — or say why not: a device left on its
+        // precursor signs as an AID its identity does not list.
         self.promote_delegated_alias(&store, &id, &alias)?;
+        // Promotion happens exactly when the dip is accepted.
+        if id.find_state(&delegated_prefix).is_err() {
+            return Err(KeriError::Controller(format!(
+                "the witnesses have not receipted {alias}'s delegated inception \
+                 {delegated_prefix} yet; retry once they answer"
+            )));
+        }
         Ok(())
     }
 
