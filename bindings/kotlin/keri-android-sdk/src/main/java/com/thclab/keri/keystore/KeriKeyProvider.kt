@@ -62,6 +62,19 @@ class KeriKeyProvider(context: Context) {
         backend.sign(activity, label, message, onSuccess, onError)
     }
 
+    /**
+     * One biometric prompt that unlocks every KERI key for
+     * [AUTH_WINDOW_SECONDS]. Call it before a flow that signs several times
+     * (approving a device, creating an identity), so the user is asked once.
+     */
+    fun authorize(
+        activity: FragmentActivity,
+        title: String,
+        subtitle: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit,
+    ) = AuthWindow.authorize(activity, title, subtitle, onSuccess, onError)
+
     fun deleteKey(label: String) {
         try { backendForLabel(label).deleteKey(label) } catch (_: Exception) { /* idempotent */ }
         index.edit().remove(label).apply()

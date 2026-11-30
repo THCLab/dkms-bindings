@@ -80,6 +80,29 @@ class AndroidKeystoreKeyProvider(
             }
         }
 
+    /**
+     * Ask for the fingerprint once; every key then signs without a prompt
+     * for the authentication window (300 s). Throws
+     * [KeyProviderException.AuthFailed] when the user cancels or the prompt
+     * cannot be shown.
+     */
+    suspend fun authorize(title: String, subtitle: String) =
+        withContext(Dispatchers.Main) {
+            suspendCancellableCoroutine { cont ->
+                inner.authorize(
+                    requireActivity(),
+                    title,
+                    subtitle,
+                    onSuccess = { if (cont.isActive) cont.resume(Unit) },
+                    onError = { msg ->
+                        if (cont.isActive) {
+                            cont.resumeWithException(KeyProviderException.AuthFailed(msg))
+                        }
+                    },
+                )
+            }
+        }
+
     override suspend fun deleteKey(label: String) {
         inner.deleteKey(label)
     }

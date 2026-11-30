@@ -2,9 +2,6 @@ package com.thclab.keri.keystore
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.security.keystore.UserNotAuthenticatedException
-import androidx.biometric.BiometricManager
-import androidx.biometric.BiometricPrompt
 import androidx.fragment.app.FragmentActivity
 import java.math.BigInteger
 import java.security.KeyPairGenerator
@@ -19,12 +16,11 @@ import java.security.spec.ECGenParameterSpec
  *
  * The private key never leaves the secure element. `setUserAuthenticationParameters`
  * binds the key to a time-bounded biometric auth: after one successful prompt,
- * the next [TIME_BOUND_SECONDS] of signs go through silently — the validity
+ * the next [AUTH_WINDOW_SECONDS] of signs go through silently — the validity
  * window is enforced by KeyMint, not by us.
  *
- * On `UserNotAuthenticatedException` we issue a plain `BiometricPrompt` (no
- * `CryptoObject`) which authorises *all* time-bound keys for the validity
- * window, then retry the sign.
+ * Outside the window, [AuthWindow] shows a plain prompt that authorises *all*
+ * time-bound keys, then retries the sign.
  */
 class NativeP256Backend : KeystoreBackend {
 
@@ -47,7 +43,7 @@ class NativeP256Backend : KeystoreBackend {
                     .setDigests(KeyProperties.DIGEST_SHA256)
                     .setUserAuthenticationRequired(true)
                     .setUserAuthenticationParameters(
-                        TIME_BOUND_SECONDS,
+                        AUTH_WINDOW_SECONDS,
                         KeyProperties.AUTH_BIOMETRIC_STRONG,
                     )
                     .setInvalidatedByBiometricEnrollment(true)
@@ -81,13 +77,14 @@ class NativeP256Backend : KeystoreBackend {
             return onError(e.message ?: "Cannot load P-256 key")
         }
 
-        try {
-            onSuccess(doSign(priv, message))
-        } catch (_: UserNotAuthenticatedException) {
-            promptThenRetry(activity, priv, message, onSuccess, onError)
-        } catch (e: Exception) {
-            onError(e.message ?: "Signing failed")
-        }
+        AuthWindow.withKeys(
+            activity,
+            title = "Sign with KERI key (P-256)",
+            subtitle = "Authenticate to unlock signing for $AUTH_WINDOW_SECONDS s",
+            op = { doSign(priv, message) },
+            onSuccess = onSuccess,
+            onError = onError,
+        )
     }
 
     override fun deleteKey(label: String) {
@@ -103,26 +100,6 @@ class NativeP256Backend : KeystoreBackend {
             if (a.startsWith(LABEL_PREFIX)) result.add(a.removePrefix(LABEL_PREFIX))
         }
         return result.sorted()
-    }
-
-    private fun promptThenRetry(
-        activity: FragmentActivity,
-        priv: PrivateKey,
-        message: ByteArray,
-        onSuccess: (ByteArray) -> Unit,
-        onError: (String) -> Unit,
-    ) {
-        val session = PromptSession(onSuccess, onError)
-        val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Sign with KERI key (P-256)")
-            .setSubtitle("Authenticate to unlock signing for $TIME_BOUND_SECONDS s")
-            .setNegativeButtonText("Cancel")
-            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
-            .build()
-        // No CryptoObject — authorises every time-bound key for the validity window.
-        showPrompt(activity, info, cryptoObject = null, session = session) {
-            session.succeed(doSign(priv, message))
-        }
     }
 
     private fun doSign(priv: PrivateKey, message: ByteArray): ByteArray {
@@ -210,12 +187,5 @@ class NativeP256Backend : KeystoreBackend {
     private companion object {
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
         const val LABEL_PREFIX = "keri_p256_"
-        // After one successful biometric, KeyMint authorises the
-        // key for this many seconds. Bumped from 10s to 5 min so
-        // interactive flows (message compose → send, KERI rotation
-        // wizards) don't re-prompt while the user is still in the
-        // same task. The hardware enforces the bound; we cannot
-        // extend it further without re-prompting.
-        const val TIME_BOUND_SECONDS = 300
     }
 }
