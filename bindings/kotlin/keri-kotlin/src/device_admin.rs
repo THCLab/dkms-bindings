@@ -357,6 +357,10 @@ impl KeriMobileSdk {
                 .await
                 .map_err(ctl("save leg 1"))?;
             sn_expected += 1;
+            // With witnesses, leg 1 is only in escrow until they receipt
+            // it, and leg 2 is built on the state it makes.
+            self.publish_and_collect(&mut id, &revealed_signer, &me, sn_expected)
+                .await?;
         }
 
         // Leg 2: reveal both members, signed by ours at index 0.
@@ -486,6 +490,10 @@ impl KeriMobileSdk {
             )
             .await?;
             sn_expected += 1;
+            // Leg 2 is built on the state leg 1 makes, which with witnesses
+            // holds only once they have receipted it.
+            self.publish_and_collect(&mut id, &signer, &group, sn_expected)
+                .await?;
             let state = id.find_state(&group).map_err(ctl("read group state"))?;
             let next = state.current.next_keys_data.next_keys_hashes();
             (state, next)
