@@ -143,6 +143,38 @@ class KeriSdk private constructor(
         inner.rotateRevealGroupMembers(alias, groupAid, revealedKeysCesr, nextKeysCesr)
     }
 
+    // ── Adding devices ──────────────────────────────────────────────
+    //
+    // Ask for the fingerprint once first (AndroidKeystoreKeyProvider.authorize):
+    // each of these signs one or more events.
+
+    /**
+     * Approve a delegated inception: anchor [dipCesr]'s seal in [alias]'s own
+     * KEL (the identity is the delegator), signed at this device's position
+     * in the current key set, and publish it. Returns the signed `ixn` the
+     * delegatee passes to [finalizeDelegation].
+     */
+    suspend fun approveDelegation(alias: String, dipCesr: String): String =
+        withContext(Dispatchers.IO) { inner.approveDelegation(alias, dipCesr) }
+
+    /**
+     * Turn the single-key identity [alias] into a 1-of-2 device group of
+     * [memberAlias]'s key (this device's Device AID) and [joinerPubkey]. From
+     * then on [alias] signs with [memberAlias]'s key. Returns the member key.
+     * Re-run after an interruption to finish.
+     */
+    suspend fun migrateSingleToGroup(alias: String, memberAlias: String, joinerPubkey: String): String =
+        withContext(Dispatchers.IO) { inner.migrateSingleToGroup(alias, memberAlias, joinerPubkey) }
+
+    /**
+     * Add [joinerPubkey] to the 1-of-N device group [groupAid] in two
+     * rotations, acting as [alias] (the identity alias, or a member alias that
+     * knows the group's KEL). Returns the group's sequence number. Re-run
+     * after an interruption to finish.
+     */
+    suspend fun addGroupMember(alias: String, groupAid: String, joinerPubkey: String): ULong =
+        withContext(Dispatchers.IO) { inner.addGroupMember(alias, groupAid, joinerPubkey) }
+
     // ── Credentials (ACDC 2.0, one registry per credential) ─────────
     //
     // Presentation-based: the issuer hands the holder a presentation (the
